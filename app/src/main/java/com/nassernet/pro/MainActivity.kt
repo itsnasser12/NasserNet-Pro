@@ -61,6 +61,9 @@ class MainActivity : Activity() {
         LinkedHashMap<String, LinearLayout>(48, 0.75f, true)
     private val appCheckBoxCache = mutableMapOf<String, CheckBox>()
 
+    // Track every checkbox currently displayed, including rows evicted from the LRU cache.
+    private val visibleAppCheckBoxes = mutableListOf<CheckBox>()
+
     private val searchHandler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
     private val searchDebounceMs = 200L
@@ -1543,7 +1546,7 @@ class MainActivity : Activity() {
             protectionState != GameFirewallVpnService.STATUS_STARTING &&
             !protectionRequestPending
 
-        appCheckBoxCache.values.forEach { checkBox ->
+        visibleAppCheckBoxes.forEach { checkBox ->
             checkBox.isEnabled = enabled
         }
     }
@@ -1660,6 +1663,7 @@ class MainActivity : Activity() {
         // Detach existing views but keep their instances in the cache.
         // Cached rows are reattached below, avoiding repeated icon/control creation.
         appList.removeAllViews()
+        visibleAppCheckBoxes.clear()
 
         val allApps = if (showingSystemApps) {
             repository.getSystemApps()
@@ -1852,10 +1856,18 @@ class MainActivity : Activity() {
 
     // Reuse recently displayed rows, while bounding the cache to control memory use.
     private fun getCachedAppRow(app: AppInfo): LinearLayout {
-        appRowCache[app.packageName]?.let { return it }
+        appRowCache[app.packageName]?.let { cachedRow ->
+            appCheckBoxCache[app.packageName]?.let { checkBox ->
+                visibleAppCheckBoxes.add(checkBox)
+            }
+            return cachedRow
+        }
 
         val row = createAppRow(app)
         appRowCache[app.packageName] = row
+        appCheckBoxCache[app.packageName]?.let { checkBox ->
+            visibleAppCheckBoxes.add(checkBox)
+        }
 
         while (appRowCache.size > maxCachedAppRows) {
             val oldestPackage = appRowCache.entries.iterator().next().key

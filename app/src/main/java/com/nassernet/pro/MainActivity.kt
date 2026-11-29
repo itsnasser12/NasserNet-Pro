@@ -41,10 +41,10 @@ class MainActivity : Activity() {
         private const val NOTIFICATION_REQUEST_CODE = 502
     }
 
-    private val backgroundColor = Color.rgb(9, 18, 32)
-    private val cardColor = Color.rgb(20, 37, 57)
-    private val cardLightColor = Color.rgb(27, 47, 70)
-    private val accentColor = Color.rgb(62, 184, 255)
+    private val backgroundColor = Color.rgb(6, 13, 27)
+    private val cardColor = Color.rgb(14, 27, 46)
+    private val cardLightColor = Color.rgb(19, 39, 65)
+    private val accentColor = Color.rgb(48, 177, 255)
     private val accentDarkColor = Color.rgb(24, 125, 190)
     private val textColor = Color.WHITE
     private val secondaryColor = Color.rgb(151, 172, 193)
@@ -64,6 +64,14 @@ class MainActivity : Activity() {
     // Track every checkbox currently displayed, including rows evicted from the LRU cache.
     private val visibleAppCheckBoxes = mutableListOf<CheckBox>()
 
+    // Premium tab-based navigation.
+    private lateinit var pageContainer: LinearLayout
+    private lateinit var navBar: LinearLayout
+    private lateinit var activityLogText: TextView
+    private val activityEvents = mutableListOf<String>()
+    private var activePage = 0
+    private val navButtons = mutableListOf<TextView>()
+
     private val searchHandler = Handler(Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
     private val searchDebounceMs = 200L
@@ -77,6 +85,8 @@ class MainActivity : Activity() {
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
     private lateinit var selectedCountText: TextView
+    private lateinit var homeAllowedCountText: TextView
+    private lateinit var homeProtectedCountText: TextView
     private lateinit var sectionCountText: TextView
 
     // Battery optimization UI
@@ -120,6 +130,7 @@ class MainActivity : Activity() {
             ) ?: ""
 
             protectionState = newStatus
+            addActivityEvent("$newStatus  •  $message")
 
             runOnUiThread {
 
@@ -374,48 +385,188 @@ class MainActivity : Activity() {
     // --------------------------------------------------
 
     private fun buildScreen() {
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-
-            setPadding(
-                dp(18),
-                dp(16),
-                dp(18),
-                dp(10)
-            )
-
+            setPadding(dp(18), dp(12), dp(18), dp(8))
             setBackgroundColor(backgroundColor)
         }
+
+        val header = buildPremiumHeader()
+        root.addView(header, LinearLayout.LayoutParams(-1, dp(66)))
+        addVerticalSpace(root, 10)
 
         val scrollView = ScrollView(this).apply {
             isFillViewport = false
             clipToPadding = false
-            setPadding(0, 0, 0, dp(8))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setPadding(0, 0, 0, dp(12))
         }
 
-        val content = LinearLayout(this).apply {
+        pageContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        buildHeader(content)
-        buildProtectionCard(content)
-        buildProtectionButtons(content)
-        buildBatteryOptimizationCard(content)
-        buildApplicationsSection(content)
+        val homePage = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildProtectionCard(homePage)
+        buildProtectionButtons(homePage)
+        buildHomeStats(homePage)
+        pageContainer.addView(homePage, pageLayout())
 
-        scrollView.addView(content)
+        val appsPage = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildApplicationsSection(appsPage)
+        pageContainer.addView(appsPage, pageLayout())
 
-        root.addView(
-            scrollView,
-            LinearLayout.LayoutParams(
-                -1,
-                0,
-                1f
-            )
-        )
+        val activityPage = buildActivityPage()
+        pageContainer.addView(activityPage, pageLayout())
 
+        val settingsPage = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildBatteryOptimizationCard(settingsPage)
+        buildAboutCard(settingsPage)
+        pageContainer.addView(settingsPage, pageLayout())
+
+        scrollView.addView(pageContainer)
+        root.addView(scrollView, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        navBar = buildBottomNavigation()
+        root.addView(navBar, LinearLayout.LayoutParams(-1, dp(68)))
         setContentView(root)
+        showPage(0)
+    }
+
+    private fun pageLayout() = LinearLayout.LayoutParams(-1, -2)
+
+    private fun buildPremiumHeader(): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = makeOutline(Color.rgb(13, 34, 61), Color.rgb(28, 112, 190), 16)
+            clipToOutline = true
+        }
+        header.addView(logo, LinearLayout.LayoutParams(dp(50), dp(50)))
+        val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        title.addView(makeText("NasserNet Pro", 22f, textColor, true))
+        title.addView(makeText("NETWORK FIREWALL", 10f, accentColor, true))
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(11) })
+        val version = makeText("PRO", 10f, accentColor, true).apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = makeOutline(Color.rgb(14, 43, 72), Color.rgb(34, 117, 190), 18)
+        }
+        header.addView(version)
+        return header
+    }
+
+    private fun buildHomeStats(parent: LinearLayout) {
+        addVerticalSpace(parent, 14)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val blocked = buildStatCard("▦", "${repository.getUserApps().size + repository.getSystemApps().size - selectedGames.size}", "APPS PROTECTED", accentColor)
+        val allowed = buildStatCard("●", "${selectedGames.size}", "ALLOWED APPS", greenColor)
+        row.addView(blocked, LinearLayout.LayoutParams(0, dp(92), 1f).apply { marginEnd = dp(6) })
+        row.addView(allowed, LinearLayout.LayoutParams(0, dp(92), 1f).apply { marginStart = dp(6) })
+        parent.addView(row)
+        addVerticalSpace(parent, 14)
+        val shortcut = makeButton("▣    MANAGE APPLICATIONS", Color.rgb(17, 54, 91))
+        shortcut.setOnClickListener { showPage(1) }
+        parent.addView(shortcut, LinearLayout.LayoutParams(-1, dp(50)))
+        addVerticalSpace(parent, 10)
+        parent.addView(makeText("Choose which apps can access the internet while protection is active.", 12f, secondaryColor))
+    }
+
+    private fun buildStatCard(icon: String, value: String, label: String, color: Int): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = makeOutline(cardColor, Color.rgb(38, 67, 99), 16)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val valueView = makeText("$icon  $value", 23f, color, true)
+        if (label == "ALLOWED APPS") homeAllowedCountText = valueView
+        if (label == "APPS PROTECTED") homeProtectedCountText = valueView
+        card.addView(valueView)
+        card.addView(makeText(label, 10f, secondaryColor, true))
+        return card
+    }
+
+    private fun buildActivityPage(): LinearLayout {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(makeText("PROTECTION ACTIVITY", 18f, textColor, true))
+        addVerticalSpace(page, 6)
+        page.addView(makeText("Events recorded during this app session.", 12f, secondaryColor))
+        addVerticalSpace(page, 14)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCard(cardColor, 16)
+            setPadding(dp(15), dp(15), dp(15), dp(15))
+        }
+        activityLogText = makeText("No activity recorded yet.", 13f, secondaryColor)
+        card.addView(activityLogText)
+        page.addView(card, LinearLayout.LayoutParams(-1, -2))
+        return page
+    }
+
+    private fun buildAboutCard(parent: LinearLayout) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCard(cardColor, 16)
+            setPadding(dp(15), dp(14), dp(15), dp(14))
+        }
+        card.addView(makeText("ABOUT NASSERNET PRO", 12f, accentColor, true))
+        addVerticalSpace(card, 8)
+        card.addView(makeText("Local Network Firewall", 16f, textColor, true))
+        addVerticalSpace(card, 4)
+        card.addView(makeText("Allows selected applications to bypass the local VPN tunnel and blocks network traffic from other applications while protection is active.", 12f, secondaryColor))
+        addVerticalSpace(parent, 14)
+        parent.addView(card)
+    }
+
+    private fun buildBottomNavigation(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = makeOutline(Color.rgb(13, 27, 46), Color.rgb(32, 58, 86), 20)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+        }
+        val labels = listOf("⌂\nHOME", "▦\nAPPS", "◷\nACTIVITY", "⚙\nSETTINGS")
+        labels.forEachIndexed { index, label ->
+            val item = TextView(this).apply {
+                text = label
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setLineSpacing(dp(2).toFloat(), 1f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(3), dp(5), dp(3), dp(5))
+                setOnClickListener { showPage(index) }
+            }
+            navButtons.add(item)
+            bar.addView(item, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        return bar
+    }
+
+    private fun showPage(index: Int) {
+        activePage = index.coerceIn(0, 3)
+        if (!::pageContainer.isInitialized) return
+        for (i in 0 until pageContainer.childCount) {
+            pageContainer.getChildAt(i).visibility = if (i == activePage) View.VISIBLE else View.GONE
+        }
+        navButtons.forEachIndexed { i, button ->
+            val selected = i == activePage
+            button.setTextColor(if (selected) accentColor else secondaryColor)
+            button.background = if (selected) makeCard(Color.rgb(18, 54, 88), 14) else makeCard(Color.TRANSPARENT, 14)
+        }
+    }
+
+    private fun addActivityEvent(message: String) {
+        if (message.isBlank()) return
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        activityEvents.add(0, "$time  •  $message")
+        while (activityEvents.size > 30) activityEvents.removeAt(activityEvents.lastIndex)
+        if (::activityLogText.isInitialized) {
+            activityLogText.text = activityEvents.joinToString("\n\n")
+        }
     }
 
     // --------------------------------------------------
@@ -1375,6 +1526,7 @@ class MainActivity : Activity() {
 
             protectionState =
                 GameFirewallVpnService.STATUS_STARTING
+            addActivityEvent("Protection start requested")
 
             updateProtectionUi()
 
@@ -1417,6 +1569,7 @@ class MainActivity : Activity() {
 
         try {
             startService(intent)
+            addActivityEvent("Protection stop requested")
         } catch (exception: Exception) {
 
             Toast.makeText(
@@ -2039,6 +2192,13 @@ class MainActivity : Activity() {
 
         if (::sectionCountText.isInitialized) {
             sectionCountText.text = "$count SELECTED"
+        }
+        if (::homeAllowedCountText.isInitialized) {
+            homeAllowedCountText.text = "●  $count"
+        }
+        if (::homeProtectedCountText.isInitialized) {
+            val total = repository.getUserApps().size + repository.getSystemApps().size
+            homeProtectedCountText.text = "▦  ${maxOf(0, total - count)}"
         }
     }
 }

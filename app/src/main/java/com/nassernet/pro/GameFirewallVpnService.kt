@@ -1,4 +1,3 @@
-
 package com.nassernet.pro
 
 import android.app.Notification
@@ -9,7 +8,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 
 class GameFirewallVpnService : VpnService() {
@@ -39,6 +40,9 @@ class GameFirewallVpnService : VpnService() {
         private const val OPEN_PENDING_INTENT_ID = 2003
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
     private var packetEngine: VpnPacketEngine? = null
 
     @Volatile
@@ -54,30 +58,19 @@ class GameFirewallVpnService : VpnService() {
         flags: Int,
         startId: Int
     ): Int {
-
         when (intent?.action) {
-
             ACTION_START -> startProtection(startId)
 
             ACTION_STOP -> {
                 stopProtection()
-                stopSelf()
+                stopSelf(startId)
             }
 
             ACTION_STATUS -> {
                 Log.i(TAG, "Status requested")
+                publishCurrentStatus()
 
-                val message = when (currentStatus) {
-                    STATUS_ACTIVE -> "VPN protection is active"
-                    STATUS_STARTING -> "VPN protection is starting"
-                    STATUS_FAILED -> "VPN protection failed"
-                    else -> "VPN protection is stopped"
-                }
-
-                publishStatus(currentStatus, message)
-
-                // If this was only a status query and the VPN
-                // is stopped, do not leave an idle service running.
+                // A status query must not keep an otherwise idle service alive.
                 if (
                     currentStatus == STATUS_STOPPED ||
                     currentStatus == STATUS_FAILED
@@ -87,16 +80,33 @@ class GameFirewallVpnService : VpnService() {
             }
 
             else -> {
-                Log.w(TAG, "Unknown VPN action")
-
+                Log.w(TAG, "Unknown or missing VPN service action")
                 publishStatus(
                     currentStatus,
-                    "Current VPN status"
+                    "Unknown service action; protection state unchanged"
                 )
+
+                if (
+                    currentStatus == STATUS_STOPPED ||
+                    currentStatus == STATUS_FAILED
+                ) {
+                    stopSelf(startId)
+                }
             }
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun publishCurrentStatus() {
+        val message = when (currentStatus) {
+            STATUS_ACTIVE -> "VPN protection is active"
+            STATUS_STARTING -> "VPN protection is starting"
+            STATUS_FAILED -> "VPN protection failed"
+            else -> "VPN protection is stopped"
+        }
+
+        publishStatus(currentStatus, message)
     }
 
     private fun setCurrentStatus(
@@ -108,7 +118,6 @@ class GameFirewallVpnService : VpnService() {
     }
 
     private fun startProtection(startId: Int) {
-
         if (packetEngine?.isRunning == true) {
             Log.i(TAG, "VPN is already running")
 
@@ -118,13 +127,12 @@ class GameFirewallVpnService : VpnService() {
             )
 
             updateForegroundNotification(
-                "Gaming network protection is active"
+                "Network Firewall is active"
             )
-
             return
         }
 
-        var engine: VpnPacketEngine? = null
+        var newEngine: VpnPacketEngine? = null
 
         setCurrentStatus(
             STATUS_STARTING,
@@ -132,29 +140,31 @@ class GameFirewallVpnService : VpnService() {
         )
 
         try {
-
             startForegroundNotification(
-                "Starting network protection..."
+                "Starting Network Firewall..."
             )
 
-            engine = VpnPacketEngine(this)
+            newEngine = VpnPacketEngine(this) { reason ->
+                // The packet reader runs on a background thread.
+                // Handle service state and notifications on the main thread.
+                mainHandler.post {
+                    handleUnexpectedEngineStop(reason)
+                }
+            }
 
-            if (!engine.start()) {
+            if (!newEngine.start()) {
                 throw IllegalStateException(
-                    "Unable to establish VPN tunnel"
+                    "Unable to establish VPN tunnel or start packet reader"
                 )
             }
 
-            packetEngine = engine
+            packetEngine = newEngine
 
             updateForegroundNotification(
-                "Gaming network protection is active"
+                "Network Firewall is active"
             )
 
-            Log.i(
-                TAG,
-                "VPN tunnel established successfully"
-            )
+            Log.i(TAG, "VPN tunnel and packet reader started")
 
             setCurrentStatus(
                 STATUS_ACTIVE,
@@ -162,52 +172,74 @@ class GameFirewallVpnService : VpnService() {
             )
 
         } catch (exception: Exception) {
-
-            Log.e(
-                TAG,
-                "VPN startup failed",
-                exception
-            )
+            Log.e(TAG, "VPN startup failed", exception)
 
             try {
-                engine?.stop()
+                newEngine?.stop()
             } catch (stopException: Exception) {
-                Log.e(
-                    TAG,
-                    "Tunnel cleanup failed",
-                    stopException
-                )
+                Log.e(TAG, "Tunnel cleanup failed", stopException)
             }
 
-            packetEngine = null
+            if (packetEngine === newEngine) {
+                packetEngine = null
+            }
+
             removeForegroundNotification()
 
             setCurrentStatus(
                 STATUS_FAILED,
-                exception.localizedMessage
-                    ?: "VPN startup failed"
+                exception.localizedMessage ?: "VPN startup failed"
             )
 
             stopSelf(startId)
         }
     }
 
-    private fun startForegroundNotification(
-        message: String
-    ) {
+    private fun handleUnexpectedEngineStop(reason: String) {
+        // Ignore callbacks caused by an intentional stop or an old engine.
+        if (
+            currentStatus != STATUS_ACTIVE &&
+            currentStatus != STATUS_STARTING
+        ) {
+            return
+        }
 
+        val failedEngine = packetEngine
+        if (failedEngine == null) {
+            Log.w(TAG, "Ignoring engine-stop callback; no active engine is registered")
+            return
+        }
+
+        Log.e(TAG, "VPN packet engine stopped unexpectedly: $reason")
+
+        packetEngine = null
+
+        try {
+            failedEngine.stop()
+        } catch (exception: Exception) {
+            Log.e(TAG, "Error cleaning up failed packet engine", exception)
+        }
+
+        removeForegroundNotification()
+
+        setCurrentStatus(
+            STATUS_FAILED,
+            "VPN packet engine stopped: $reason"
+        )
+
+        stopSelf()
+    }
+
+    private fun startForegroundNotification(message: String) {
         val notification = buildNotification(message)
 
         if (Build.VERSION.SDK_INT >= 34) {
-
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
             )
-
         } else {
-
             startForeground(
                 NOTIFICATION_ID,
                 notification
@@ -215,20 +247,14 @@ class GameFirewallVpnService : VpnService() {
         }
     }
 
-    private fun updateForegroundNotification(
-        message: String
-    ) {
-
+    private fun updateForegroundNotification(message: String) {
         val notification = buildNotification(message)
 
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION_ID, notification)
     }
 
-    private fun buildNotification(
-        message: String
-    ): Notification {
-
+    private fun buildNotification(message: String): Notification {
         val openIntent = Intent(
             this,
             MainActivity::class.java
@@ -286,17 +312,14 @@ class GameFirewallVpnService : VpnService() {
     }
 
     private fun createNotificationChannel() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "NasserNet VPN Protection",
+                "NasserNet Network Firewall",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description =
-                    "Persistent NasserNet Pro VPN protection status"
-
+                    "Persistent NasserNet Pro network firewall status"
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)
@@ -311,7 +334,6 @@ class GameFirewallVpnService : VpnService() {
         status: String,
         message: String
     ) {
-
         val intent = Intent(ACTION_STATUS).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATUS, status)
@@ -320,45 +342,36 @@ class GameFirewallVpnService : VpnService() {
 
         sendBroadcast(intent)
 
-        Log.i(
-            TAG,
-            "VPN status: $status - $message"
-        )
+        Log.i(TAG, "VPN status: $status - $message")
     }
 
     private fun stopProtection() {
-
-        cleanupProtection()
-
+        // Change state before closing the descriptor so any reader-thread
+        // callback is recognized as an intentional shutdown.
         setCurrentStatus(
             STATUS_STOPPED,
             "VPN protection stopped"
         )
 
+        cleanupProtection()
+
         Log.i(TAG, "VPN protection stopped")
     }
 
     private fun cleanupProtection() {
+        val engine = packetEngine
+        packetEngine = null
 
         try {
-            packetEngine?.stop()
-            packetEngine = null
-
+            engine?.stop()
         } catch (exception: Exception) {
-
-            Log.e(
-                TAG,
-                "Error stopping VPN",
-                exception
-            )
-
+            Log.e(TAG, "Error stopping VPN packet engine", exception)
         } finally {
             removeForegroundNotification()
         }
     }
 
     private fun removeForegroundNotification() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -368,7 +381,6 @@ class GameFirewallVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-
         Log.w(TAG, "VPN permission revoked")
 
         stopProtection()
@@ -378,16 +390,18 @@ class GameFirewallVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-
         cleanupProtection()
 
-        if (currentStatus != STATUS_STOPPED) {
+        // Preserve FAILED so the last reported failure is not overwritten
+        // by STOPPED immediately after the service is destroyed.
+        if (currentStatus != STATUS_STOPPED && currentStatus != STATUS_FAILED) {
             setCurrentStatus(
                 STATUS_STOPPED,
                 "VPN service stopped"
             )
         }
 
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 

@@ -1,8 +1,6 @@
-
 package com.nassernet.pro
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 
 object VpnAppPolicy {
 
@@ -11,44 +9,31 @@ object VpnAppPolicy {
      *
      * Bypass policy:
      * 1. NasserNet Pro itself.
-     * 2. All system applications.
-     * 3. User-selected games.
+     * 2. User-selected applications (including selected system apps).
      *
-     * Other installed user applications will use the VPN tunnel.
+     * All other installed applications, including system applications,
+     * remain routed through the local VPN firewall.
      */
     fun getDisallowedPackages(context: Context): Set<String> {
-
         val packageManager = context.packageManager
+        val selectedPackages = AppPrefs.getSelectedGames(context)
 
-        val selectedGames = AppPrefs.getSelectedGames(context)
+        // Keep only currently installed packages. This avoids passing stale
+        // package names to VpnService.Builder.addDisallowedApplication().
+        val installedPackages = packageManager
+            .getInstalledApplications(0)
+            .mapTo(mutableSetOf()) { it.packageName }
 
-        val installedApplications =
-            packageManager.getInstalledApplications(0)
+        return buildSet {
+            // The firewall app must retain its own normal network access.
+            add(context.packageName)
 
-        val excludedPackages = mutableSetOf<String>()
-
-        // Always exclude NasserNet Pro itself.
-        excludedPackages.add(context.packageName)
-
-        for (appInfo in installedApplications) {
-
-            val packageName = appInfo.packageName
-
-            val isSystemApp =
-                (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-
-            // System applications must retain normal connectivity.
-            if (isSystemApp) {
-                excludedPackages.add(packageName)
-            }
-
-            // Selected games must retain direct internet access.
-            if (selectedGames.contains(packageName)) {
-                excludedPackages.add(packageName)
-            }
+            // Only explicitly selected apps bypass the VPN.
+            // System apps are NOT automatically excluded anymore.
+            selectedPackages
+                .asSequence()
+                .filter { it in installedPackages }
+                .forEach { add(it) }
         }
-
-        return excludedPackages
     }
 }

@@ -443,7 +443,7 @@ class MainActivity : Activity() {
 
         titleContainer.addView(
             makeText(
-                "GAMING NETWORK FIREWALL",
+                "NETWORK FIREWALL",
                 11f,
                 accentColor,
                 true
@@ -1590,6 +1590,68 @@ class MainActivity : Activity() {
     }
 
     // --------------------------------------------------
+    // Bulk selection controls
+    // --------------------------------------------------
+
+    private fun createBulkActionButton(
+        label: String,
+        selectedGroup: Boolean,
+        onClick: () -> Unit
+    ): Button {
+        return makeButton(
+            label,
+            if (selectedGroup) Color.rgb(75, 48, 55) else Color.rgb(20, 83, 119),
+            if (selectedGroup) Color.rgb(255, 170, 175) else Color.WHITE
+        ).apply {
+            textSize = 11f
+            isEnabled =
+                protectionState != GameFirewallVpnService.STATUS_ACTIVE &&
+                protectionState != GameFirewallVpnService.STATUS_STARTING &&
+                !protectionRequestPending
+            alpha = if (isEnabled) 1f else 0.5f
+            setOnClickListener {
+                if (
+                    protectionState == GameFirewallVpnService.STATUS_ACTIVE ||
+                    protectionState == GameFirewallVpnService.STATUS_STARTING ||
+                    protectionRequestPending
+                ) {
+                    return@setOnClickListener
+                }
+                onClick()
+            }
+        }
+    }
+
+    private fun applyBulkSelection(
+        apps: List<AppInfo>,
+        select: Boolean
+    ) {
+        if (
+            protectionState == GameFirewallVpnService.STATUS_ACTIVE ||
+            protectionState == GameFirewallVpnService.STATUS_STARTING ||
+            protectionRequestPending ||
+            apps.isEmpty()
+        ) {
+            return
+        }
+
+        apps.forEach { app ->
+            if (select) {
+                selectedGames.add(app.packageName)
+            } else {
+                selectedGames.remove(app.packageName)
+            }
+
+            // Rebuild affected rows so checkbox state and selected styling stay in sync.
+            appRowCache.remove(app.packageName)
+            appCheckBoxCache.remove(app.packageName)
+        }
+
+        AppPrefs.saveSelectedGames(this, selectedGames)
+        showApps()
+    }
+
+    // --------------------------------------------------
     // Application list
     // --------------------------------------------------
 
@@ -1698,6 +1760,21 @@ class MainActivity : Activity() {
             )
 
             if (selectedSectionExpanded) {
+                appList.addView(
+                    createBulkActionButton(
+                        "DESELECT ALL (${selectedApps.size})",
+                        selectedGroup = true
+                    ) {
+                        applyBulkSelection(selectedApps, select = false)
+                    },
+                    LinearLayout.LayoutParams(
+                        -1,
+                        dp(38)
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+                )
+
                 selectedApps.forEach { app ->
                     val row = getCachedAppRow(app)
 
@@ -1739,6 +1816,21 @@ class MainActivity : Activity() {
             )
 
             if (otherSectionExpanded) {
+                appList.addView(
+                    createBulkActionButton(
+                        "SELECT ALL (${otherApps.size})",
+                        selectedGroup = false
+                    ) {
+                        applyBulkSelection(otherApps, select = true)
+                    },
+                    LinearLayout.LayoutParams(
+                        -1,
+                        dp(38)
+                    ).apply {
+                        bottomMargin = dp(8)
+                    }
+                )
+
                 otherApps.forEach { app ->
                     val row = getCachedAppRow(app)
 

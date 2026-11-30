@@ -1,3 +1,4 @@
+
 package com.nassernet.pro
 
 import android.net.VpnService
@@ -16,7 +17,6 @@ class VpnPacketEngine(
         private const val MTU = 1500
 
         private const val IPV4_ADDRESS = "10.111.222.1"
-        private const val IPV6_ADDRESS = "fd00:1234:5678::1"
     }
 
     @Volatile
@@ -61,16 +61,16 @@ class VpnPacketEngine(
                 .setSession(SESSION_NAME)
                 .setMtu(MTU)
                 .addAddress(IPV4_ADDRESS, 32)
-                .addAddress(IPV6_ADDRESS, 128)
                 .addRoute("0.0.0.0", 0)
-                .addRoute("::", 0)
 
             for (packageName in excludedPackages) {
                 builder.addDisallowedApplication(packageName)
             }
 
             newTunnel = builder.establish()
-                ?: throw IllegalStateException("Android could not establish the VPN tunnel")
+                ?: throw IllegalStateException(
+                    "Android could not establish the VPN tunnel"
+                )
 
             tunnel = newTunnel
 
@@ -102,13 +102,25 @@ class VpnPacketEngine(
                         // If the descriptor is still current, the read failure was unexpected.
                         if (isCurrentTunnel(activeTunnel)) {
                             unexpectedStopReason =
-                                exception.localizedMessage ?: "VPN packet reader failed"
-                            Log.e(TAG, "Unexpected VPN packet-reader error", exception)
+                                exception.localizedMessage
+                                    ?: "VPN packet reader failed"
+
+                            Log.e(
+                                TAG,
+                                "Unexpected VPN packet-reader error",
+                                exception
+                            )
                         }
                     } catch (exception: Exception) {
                         unexpectedStopReason =
-                            exception.localizedMessage ?: "Unexpected VPN packet-reader failure"
-                        Log.e(TAG, "Unexpected VPN packet-reader failure", exception)
+                            exception.localizedMessage
+                                ?: "Unexpected VPN packet-reader failure"
+
+                        Log.e(
+                            TAG,
+                            "Unexpected VPN packet-reader failure",
+                            exception
+                        )
                     } finally {
                         val shouldNotify = synchronized(this) {
                             if (tunnel === activeTunnel) {
@@ -140,25 +152,33 @@ class VpnPacketEngine(
             if (!thread.isAlive) {
                 tunnel = null
                 readerThread = null
+
                 try {
                     activeTunnel.close()
                 } catch (_: IOException) {
                 }
+
                 return false
             }
 
             return true
+
         } catch (exception: Exception) {
             Log.e(TAG, "Unable to start VPN packet engine", exception)
 
             try {
                 newTunnel?.close()
             } catch (closeException: IOException) {
-                Log.w(TAG, "Error closing VPN descriptor after startup failure", closeException)
+                Log.w(
+                    TAG,
+                    "Error closing VPN descriptor after startup failure",
+                    closeException
+                )
             }
 
             tunnel = null
             readerThread = null
+
             return false
         }
     }
@@ -196,7 +216,10 @@ class VpnPacketEngine(
         val staleTunnel = tunnel
         val staleThread = readerThread
 
-        if (staleThread?.isAlive == true && staleTunnel?.fileDescriptor?.valid() == true) {
+        if (
+            staleThread?.isAlive == true &&
+            staleTunnel?.fileDescriptor?.valid() == true
+        ) {
             return
         }
 
